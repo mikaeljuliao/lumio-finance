@@ -1,4 +1,4 @@
-const { getSessionUser } = require('../services/auth.service');
+const { verifyAccessToken } = require('../services/jwt.service');
 
 function parseCookies(cookieHeader) {
   const list = {};
@@ -16,34 +16,57 @@ function parseCookies(cookieHeader) {
   return list;
 }
 
-async function requireAuth(req, res, next) {
-  try {
-    const cookies = parseCookies(req.headers.cookie);
-    let token = req.headers.authorization?.replace(/^Bearer\s+/i, '').trim();
-
-    if (!token || token === 'null' || token === 'undefined') {
-      token = cookies.lumio_session || cookies.lumio_session_token;
+function extractBearerOrCookieToken(req) {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string' && /^Bearer\s+/i.test(authHeader)) {
+    const bearerToken = authHeader.replace(/^Bearer\s+/i, '').trim();
+    if (bearerToken && bearerToken !== 'null' && bearerToken !== 'undefined') {
+      return bearerToken;
     }
+  }
 
-    if (!token || token === 'null' || token === 'undefined') {
+  const cookies = parseCookies(req.headers.cookie);
+  const cookieToken = cookies.lumio_session || cookies.lumio_session_token;
+  if (cookieToken && cookieToken !== 'null' && cookieToken !== 'undefined') {
+    return cookieToken;
+  }
+
+  return null;
+}
+
+/**
+ * Express middleware that enforces stateless JWT authentication on protected endpoints.
+ */
+function requireAuth(req, res, next) {
+  try {
+    const token = extractBearerOrCookieToken(req);
+    if (!token) {
       return res.status(401).json({ error: 'Unauthenticated. Please log in.' });
     }
 
-    const user = await getSessionUser(token);
-    if (!user) {
-      return res.status(401).json({ error: 'Invalid or expired session.' });
+    const verification = verifyAccessToken(token);
+    if (!verification.valid) {
+      const message =
+        verification.reason === 'expired'
+          ? 'Access token has expired.'
+          : 'Invalid authentication token.';
+      return res.status(401).json({ error: message });
     }
 
-    req.user = user;
-    req.userId = user.id;
+    req.user = {
+      id: verification.payload.sub,
+      whatsappId: verification.payload.whatsappId,
+    };
+    req.userId = verification.payload.sub;
     next();
   } catch (err) {
-    console.error('[AUTH MIDDLEWARE] Failed to validate session:', err.message);
+    console.error('[AUTH MIDDLEWARE] Failed to validate JWT:', err.message);
     res.status(401).json({ error: 'Authentication failed.' });
   }
 }
 
 module.exports = {
   parseCookies,
+  extractBearerOrCookieToken,
   requireAuth,
 };

@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback } from "react";
 import { useExpenses } from "../hooks/useExpenses";
 import { useWhatsAppSocket } from "../hooks/useWhatsAppSocket";
 import { MONTH_NAMES } from "../lib/constants";
-import { getApiBaseUrl, authFetch, clearSessionToken } from "../lib/config";
+import { getApiBaseUrl, authFetch, clearSessionToken, getRefreshToken } from "../lib/config";
 
 import { Header } from "../components/Header";
 import { QuickActionBar } from "../components/QuickActionBar";
@@ -83,7 +83,12 @@ export default function Home() {
 
   const handleLogout = async () => {
     try {
-      await authFetch(`${API_BASE}/api/auth/logout`, { method: "POST" });
+      const refreshToken = getRefreshToken();
+      await authFetch(`${API_BASE}/api/auth/logout`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(refreshToken ? { refreshToken } : {}),
+      });
     } catch {}
     clearSessionToken();
     setUser(null);

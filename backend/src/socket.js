@@ -7,7 +7,7 @@ let io = null;
 function initializeSocket(server) {
   io = new Server(server, {
     cors: {
-      origin: '*',
+      origin: (origin, callback) => callback(null, true),
       credentials: true,
     },
   });

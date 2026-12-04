@@ -12,7 +12,10 @@ export function getApiBaseUrl() {
 }
 
 const SESSION_KEY = "lumio_session_token";
+const REFRESH_KEY = "lumio_refresh_token";
 let memoryToken = null;
+let memoryRefreshToken = null;
+let refreshPromise = null;
 
 export function saveSessionToken(token) {
   if (!token) return;
@@ -22,9 +25,25 @@ export function saveSessionToken(token) {
       localStorage.setItem(SESSION_KEY, token);
     } catch {}
     try {
-      document.cookie = `${SESSION_KEY}=${encodeURIComponent(token)}; path=/; max-age=${30 * 24 * 60 * 60}; SameSite=Lax`;
+      document.cookie = `${SESSION_KEY}=${encodeURIComponent(token)}; path=/; max-age=${15 * 60}; SameSite=Lax`;
     } catch {}
   }
+}
+
+export function saveRefreshToken(token) {
+  if (!token) return;
+  memoryRefreshToken = token;
+  if (typeof window !== "undefined") {
+    try {
+      localStorage.setItem(REFRESH_KEY, token);
+    } catch {}
+  }
+}
+
+export function saveAuthTokens({ accessToken, refreshToken, token }) {
+  const access = accessToken || token;
+  if (access) saveSessionToken(access);
+  if (refreshToken) saveRefreshToken(refreshToken);
 }
 
 export function getSessionToken() {
@@ -54,11 +73,28 @@ export function getSessionToken() {
   return null;
 }
 
+export function getRefreshToken() {
+  if (memoryRefreshToken) return memoryRefreshToken;
+  if (typeof window === "undefined") return null;
+
+  try {
+    const fromStorage = localStorage.getItem(REFRESH_KEY);
+    if (fromStorage && fromStorage !== "null" && fromStorage !== "undefined") {
+      memoryRefreshToken = fromStorage;
+      return fromStorage;
+    }
+  } catch {}
+
+  return null;
+}
+
 export function clearSessionToken() {
   memoryToken = null;
+  memoryRefreshToken = null;
   if (typeof window !== "undefined") {
     try {
       localStorage.removeItem(SESSION_KEY);
+      localStorage.removeItem(REFRESH_KEY);
     } catch {}
     try {
       document.cookie = `${SESSION_KEY}=; path=/; max-age=0; SameSite=Lax`;
@@ -75,15 +111,74 @@ export function getAuthHeaders(extra = {}) {
   };
 }
 
-export function authFetch(url, options = {}) {
+async function refreshAccessToken() {
+  if (refreshPromise) return refreshPromise;
+
+  refreshPromise = (async () => {
+    try {
+      const refreshToken = getRefreshToken();
+      const res = await fetch(`${getApiBaseUrl()}/api/auth/refresh`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(refreshToken ? { refreshToken } : {}),
+      });
+
+      if (!res.ok) {
+        clearSessionToken();
+        return null;
+      }
+
+      const data = await res.json();
+      if (data?.accessToken || data?.token) {
+        saveAuthTokens(data);
+        return data.accessToken || data.token;
+      }
+
+      clearSessionToken();
+      return null;
+    } catch {
+      return null;
+    } finally {
+      refreshPromise = null;
+    }
+  })();
+
+  return refreshPromise;
+}
+
+export async function authFetch(url, options = {}, isRetry = false) {
   const token = getSessionToken();
   const baseHeaders = token ? { Authorization: `Bearer ${token}` } : {};
-  return fetch(url, {
+  const response = await fetch(url, {
     credentials: "include",
     ...options,
     headers: {
       ...baseHeaders,
       ...(options.headers || {}),
+    },
+  });
+
+  if (
+    response.status !== 401 ||
+    isRetry ||
+    String(url).includes("/api/auth/refresh") ||
+    String(url).includes("/api/auth/login-start")
+  ) {
+    return response;
+  }
+
+  const refreshedToken = await refreshAccessToken();
+  if (!refreshedToken) {
+    return response;
+  }
+
+  return fetch(url, {
+    credentials: "include",
+    ...options,
+    headers: {
+      ...(options.headers || {}),
+      Authorization: `Bearer ${refreshedToken}`,
     },
   });
 }

@@ -4,4 +4,9 @@ module.exports = {
   testMatch: ['**/tests/**/*.test.js'],
   clearMocks: true,
   restoreMocks: true,
+  collectCoverageFrom: [
+    'src/**/*.js',
+    '!src/server.js',
+    '!src/whatsapp/client.js',
+  ],
 };

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Wallet, Smartphone, ArrowRight, Loader2, ShieldCheck } from "lucide-react";
-import { getApiBaseUrl, saveSessionToken } from "../../lib/config";
+import { getApiBaseUrl, saveAuthTokens } from "../../lib/config";
 
 export function LoginScreen({ onLoginSuccess }) {
   const API_BASE = getApiBaseUrl();
@@ -29,9 +29,7 @@ export function LoginScreen({ onLoginSuccess }) {
 
       const data = await res.json();
       if (res.ok && data.user) {
-        if (data.token) {
-          saveSessionToken(data.token);
-        }
+        saveAuthTokens(data);
         onLoginSuccess(data.user);
       } else {
         setError(data.error || "Erro ao acessar a conta");

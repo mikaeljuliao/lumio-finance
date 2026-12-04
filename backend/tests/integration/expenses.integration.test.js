@@ -1,4 +1,5 @@
 const request = require('supertest');
+const { generateAccessToken } = require('../../src/services/jwt.service');
 
 const mockEmit = jest.fn();
 const mockTo = jest.fn(() => ({ emit: mockEmit }));
@@ -78,6 +79,7 @@ jest.mock('../../src/config/prisma', () => ({
 }));
 
 const app = require('../../src/app');
+const user1Token = generateAccessToken({ id: 'user-1', whatsappId: '5585987237662' });
 
 describe('Expenses API (Integration)', () => {
   beforeEach(() => {
@@ -97,17 +99,17 @@ describe('Expenses API (Integration)', () => {
   test('POST /api/gastos returns 400 when valor is missing', async () => {
     const res = await request(app)
       .post('/api/gastos')
-      .set('Authorization', 'Bearer valid-user-1-token')
+      .set('Authorization', `Bearer ${user1Token}`)
       .send({ categoria: 'mercado', descricao: 'Sem valor' });
 
     expect(res.status).toBe(400);
-    expect(res.body.error).toBe('Valor é obrigatório');
+    expect(res.body.error).toBe('Amount must be a number greater than zero.');
   });
 
   test('POST /api/gastos creates expense, emits socket event, and GET returns user expenses', async () => {
     const createRes = await request(app)
       .post('/api/gastos')
-      .set('Authorization', 'Bearer valid-user-1-token')
+      .set('Authorization', `Bearer ${user1Token}`)
       .send({
         valor: 75.5,
         categoria: 'alimentação',
@@ -129,7 +131,7 @@ describe('Expenses API (Integration)', () => {
 
     const listRes = await request(app)
       .get('/api/gastos?mes=12&ano=2026')
-      .set('Authorization', 'Bearer valid-user-1-token');
+      .set('Authorization', `Bearer ${user1Token}`);
 
     expect(listRes.status).toBe(200);
     expect(listRes.body).toHaveLength(1);
@@ -139,7 +141,7 @@ describe('Expenses API (Integration)', () => {
   test('PUT, DELETE by id, and DELETE by month manage authenticated user expenses', async () => {
     const created = await request(app)
       .post('/api/gastos')
-      .set('Authorization', 'Bearer valid-user-1-token')
+      .set('Authorization', `Bearer ${user1Token}`)
       .send({
         valor: 40,
         categoria: 'transporte',
@@ -151,7 +153,7 @@ describe('Expenses API (Integration)', () => {
 
     const updateRes = await request(app)
       .put(`/api/gastos/${expenseId}`)
-      .set('Authorization', 'Bearer valid-user-1-token')
+      .set('Authorization', `Bearer ${user1Token}`)
       .send({ valor: 55, descricao: 'Uber Aeroporto' });
 
     expect(updateRes.status).toBe(200);
@@ -161,18 +163,18 @@ describe('Expenses API (Integration)', () => {
 
     const deleteRes = await request(app)
       .delete(`/api/gastos/${expenseId}`)
-      .set('Authorization', 'Bearer valid-user-1-token');
+      .set('Authorization', `Bearer ${user1Token}`);
     expect(deleteRes.status).toBe(200);
     expect(mockExpensesStore).toHaveLength(0);
 
     await request(app)
       .post('/api/gastos')
-      .set('Authorization', 'Bearer valid-user-1-token')
+      .set('Authorization', `Bearer ${user1Token}`)
       .send({ valor: 120, categoria: 'mercado', descricao: 'Compras', data: '2026-12-10' });
 
     const clearRes = await request(app)
       .delete('/api/gastos?mes=12&ano=2026')
-      .set('Authorization', 'Bearer valid-user-1-token');
+      .set('Authorization', `Bearer ${user1Token}`);
     expect(clearRes.status).toBe(200);
     expect(mockExpensesStore).toHaveLength(0);
   });

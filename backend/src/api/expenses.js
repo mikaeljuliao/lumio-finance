@@ -32,10 +32,16 @@ router.get('/', requireAuth, async (req, res) => {
 router.post('/', requireAuth, async (req, res) => {
   try {
     const { valor, categoria, descricao, data } = req.body;
-    if (!valor) {
-      return res.status(400).json({ error: 'Valor é obrigatório' });
+    const numericAmount = Number(valor);
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+      return res.status(400).json({ error: 'Amount must be a number greater than zero.' });
     }
-    const expense = await createExpense(req.userId, { valor, categoria, descricao, data });
+    const expense = await createExpense(req.userId, {
+      valor: numericAmount,
+      categoria: categoria || 'outros',
+      descricao: descricao || 'Sem descrição',
+      data,
+    });
 
     const payload = {
       id: expense.id,
@@ -60,23 +66,43 @@ router.post('/', requireAuth, async (req, res) => {
 router.put('/:id', requireAuth, async (req, res) => {
   try {
     const { id } = req.params;
+    const numericId = Number(id);
+    if (!Number.isInteger(numericId) || numericId <= 0) {
+      return res.status(400).json({ error: 'Invalid expense ID.' });
+    }
     const { valor, categoria, descricao, data } = req.body;
-    await updateExpense(req.userId, id, { valor, categoria, descricao, data });
+    if (valor !== undefined) {
+      const numericAmount = Number(valor);
+      if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+        return res.status(400).json({ error: 'Amount must be a number greater than zero.' });
+      }
+    }
+    const result = await updateExpense(req.userId, numericId, { valor, categoria, descricao, data });
+    if (result && result.count === 0) {
+      return res.status(404).json({ error: 'Expense not found.' });
+    }
     res.json({ success: true });
   } catch (err) {
     console.error('[API] Error updating expense:', err);
-    res.status(500).json({ error: 'Erro ao atualizar gasto' });
+    res.status(500).json({ error: 'Failed to update expense.' });
   }
 });
 
 router.delete('/:id', requireAuth, async (req, res) => {
   try {
     const { id } = req.params;
-    await deleteExpense(req.userId, id);
+    const numericId = Number(id);
+    if (!Number.isInteger(numericId) || numericId <= 0) {
+      return res.status(400).json({ error: 'Invalid expense ID.' });
+    }
+    const result = await deleteExpense(req.userId, numericId);
+    if (result && result.count === 0) {
+      return res.status(404).json({ error: 'Expense not found.' });
+    }
     res.json({ success: true });
   } catch (err) {
     console.error('[API] Error deleting expense:', err);
-    res.status(500).json({ error: 'Erro ao deletar gasto' });
+    res.status(500).json({ error: 'Failed to delete expense.' });
   }
 });
 

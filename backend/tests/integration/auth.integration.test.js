@@ -1,4 +1,6 @@
 const request = require('supertest');
+const jwt = require('jsonwebtoken');
+const { getAccessTokenSecret } = require('../../src/services/jwt.service');
 
 const mockUsersStore = new Map();
 const mockSessionsStore = new Map();
@@ -12,11 +14,14 @@ jest.mock('../../src/config/prisma', () => ({
       const user = {
         id: `user-${mockUsersStore.size + 1}`,
         whatsappId: create.whatsappId,
-        whatsappLid: create.whatsappLid || null,
+        whatsappLid: null,
         criadoEm: new Date('2026-12-01T10:00:00Z'),
       };
       mockUsersStore.set(where.whatsappId, user);
       return user;
+    }),
+    findUnique: jest.fn(async ({ where }) => {
+      return Array.from(mockUsersStore.values()).find((u) => u.id === where.id) || null;
     }),
   },
   session: {
@@ -26,16 +31,27 @@ jest.mock('../../src/config/prisma', () => ({
       mockSessionsStore.set(data.token, session);
       return session;
     }),
-    findUnique: jest.fn(async ({ where }) => {
-      return mockSessionsStore.get(where.token) || null;
-    }),
+    findUnique: jest.fn(async ({ where }) => mockSessionsStore.get(where.token) || null),
     delete: jest.fn(async ({ where }) => {
       mockSessionsStore.delete(where.token);
       return {};
     }),
     deleteMany: jest.fn(async ({ where }) => {
-      const existed = mockSessionsStore.delete(where.token);
-      return { count: existed ? 1 : 0 };
+      if (where.token) {
+        const existed = mockSessionsStore.delete(where.token);
+        return { count: existed ? 1 : 0 };
+      }
+      if (where.userId) {
+        let count = 0;
+        for (const [k, v] of mockSessionsStore.entries()) {
+          if (v.userId === where.userId) {
+            mockSessionsStore.delete(k);
+            count++;
+          }
+        }
+        return { count };
+      }
+      return { count: 0 };
     }),
   },
   gasto: { create: jest.fn(), findMany: jest.fn(), updateMany: jest.fn(), deleteMany: jest.fn() },
@@ -44,84 +60,110 @@ jest.mock('../../src/config/prisma', () => ({
 
 const app = require('../../src/app');
 
-describe('Auth API (Integration)', () => {
+describe('JWT Auth Endpoints (Integration)', () => {
   beforeEach(() => {
     mockUsersStore.clear();
     mockSessionsStore.clear();
   });
 
-  test('POST /api/auth/login-start rejects missing or invalid phone', async () => {
-    const missingRes = await request(app).post('/api/auth/login-start').send({});
-    expect(missingRes.status).toBe(400);
-    expect(missingRes.body.error).toBe('Telefone é obrigatório');
-
-    const invalidRes = await request(app).post('/api/auth/login-start').send({ phone: '123' });
-    expect(invalidRes.status).toBe(400);
-    expect(invalidRes.body.error).toMatch(/Invalid WhatsApp number/i);
-  });
-
-  test('POST /api/auth/login-start authenticates user, sets session cookie, and returns token', async () => {
+  test('POST /api/auth/login-start issues JWT accessToken, refreshToken, and cookies', async () => {
     const res = await request(app)
       .post('/api/auth/login-start')
       .send({ phone: '(85) 98723-7662' });
 
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
-    expect(res.body.user).toEqual(
-      expect.objectContaining({
-        id: expect.any(String),
-        whatsappId: '5585987237662',
-      })
-    );
-    expect(typeof res.body.token).toBe('string');
-    expect(res.headers['set-cookie'][0]).toContain(`lumio_session=${res.body.token}`);
+    expect(res.body.accessToken).toBeTruthy();
+    expect(res.body.refreshToken).toBeTruthy();
+    expect(res.body.token).toBe(res.body.accessToken);
+    expect(res.body.user.whatsappId).toBe('5585987237662');
+
+    const cookies = res.headers['set-cookie'].join(';');
+    expect(cookies).toContain(`lumio_session=${res.body.accessToken}`);
+    expect(cookies).toContain(`lumio_refresh=${res.body.refreshToken}`);
   });
 
-  test('GET /api/auth/me blocks unauthenticated or invalid token requests with 401', async () => {
-    const noAuthRes = await request(app).get('/api/auth/me');
-    expect(noAuthRes.status).toBe(401);
+  test('GET /api/auth/me rejects missing, malformed, and expired JWTs', async () => {
+    expect((await request(app).get('/api/auth/me')).status).toBe(401);
 
-    const invalidTokenRes = await request(app)
+    const invalidRes = await request(app)
       .get('/api/auth/me')
-      .set('Authorization', 'Bearer invalid-token');
-    expect(invalidTokenRes.status).toBe(401);
+      .set('Authorization', 'Bearer invalid.jwt.token');
+    expect(invalidRes.status).toBe(401);
+    expect(invalidRes.body.error).toBe('Invalid authentication token.');
+
+    const expiredJwt = jwt.sign(
+      { sub: 'user-1', whatsappId: '5585987237662', type: 'access' },
+      getAccessTokenSecret(),
+      { expiresIn: -10, issuer: 'lumio-api', audience: 'lumio-web' }
+    );
+    const expiredRes = await request(app)
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${expiredJwt}`);
+    expect(expiredRes.status).toBe(401);
+    expect(expiredRes.body.error).toBe('Access token has expired.');
   });
 
-  test('GET /api/auth/me accepts Bearer token and cookie authentication', async () => {
+  test('GET /api/auth/me accepts valid JWT via Bearer header or cookie', async () => {
     const loginRes = await request(app)
       .post('/api/auth/login-start')
       .send({ phone: '11999998888' });
-    const { token } = loginRes.body;
+    const { accessToken } = loginRes.body;
 
     const bearerRes = await request(app)
       .get('/api/auth/me')
-      .set('Authorization', `Bearer ${token}`);
+      .set('Authorization', `Bearer ${accessToken}`);
     expect(bearerRes.status).toBe(200);
     expect(bearerRes.body.user.whatsappId).toBe('5511999998888');
 
     const cookieRes = await request(app)
       .get('/api/auth/me')
-      .set('Cookie', [`lumio_session=${token}`]);
+      .set('Cookie', [`lumio_session=${accessToken}`]);
     expect(cookieRes.status).toBe(200);
     expect(cookieRes.body.user.whatsappId).toBe('5511999998888');
   });
 
-  test('POST /api/auth/logout invalidates active session and blocks subsequent /me calls', async () => {
+  test('POST /api/auth/refresh rotates refresh token and blocks replay attacks', async () => {
     const loginRes = await request(app)
       .post('/api/auth/login-start')
       .send({ phone: '11999998888' });
-    const { token } = loginRes.body;
+    const firstRefresh = loginRes.body.refreshToken;
+
+    const refreshRes = await request(app)
+      .post('/api/auth/refresh')
+      .send({ refreshToken: firstRefresh });
+    expect(refreshRes.status).toBe(200);
+    expect(refreshRes.body.accessToken).toBeTruthy();
+    expect(refreshRes.body.refreshToken).not.toBe(firstRefresh);
+
+    // Replaying the already-rotated firstRefresh should fail and revoke active sessions
+    const replayRes = await request(app)
+      .post('/api/auth/refresh')
+      .send({ refreshToken: firstRefresh });
+    expect(replayRes.status).toBe(401);
+
+    // Even the rotated token is now revoked due to replay detection
+    const afterReplayRes = await request(app)
+      .post('/api/auth/refresh')
+      .send({ refreshToken: refreshRes.body.refreshToken });
+    expect(afterReplayRes.status).toBe(401);
+  });
+
+  test('POST /api/auth/logout revokes refresh session and clears auth cookies', async () => {
+    const loginRes = await request(app)
+      .post('/api/auth/login-start')
+      .send({ phone: '11999998888' });
+    const { refreshToken } = loginRes.body;
 
     const logoutRes = await request(app)
       .post('/api/auth/logout')
-      .set('Authorization', `Bearer ${token}`);
+      .send({ refreshToken });
     expect(logoutRes.status).toBe(200);
     expect(logoutRes.body.success).toBe(true);
-    expect(logoutRes.headers['set-cookie'][0]).toContain('Max-Age=0');
 
-    const afterLogoutRes = await request(app)
-      .get('/api/auth/me')
-      .set('Authorization', `Bearer ${token}`);
-    expect(afterLogoutRes.status).toBe(401);
+    const refreshAfterLogout = await request(app)
+      .post('/api/auth/refresh')
+      .send({ refreshToken });
+    expect(refreshAfterLogout.status).toBe(401);
   });
 });

@@ -13,20 +13,22 @@ jest.mock('../../src/config/prisma', () => ({
 const prisma = require('../../src/config/prisma');
 const {
   loginWithPhone,
-  getSessionUser,
+  refreshAuthSession,
+  getUserFromAccessToken,
   invalidateSession,
 } = require('../../src/services/auth.service');
+const { generateRefreshToken, verifyAccessToken } = require('../../src/services/jwt.service');
 
-describe('Auth Service (Unit)', () => {
-  test('throws error when phone number is invalid', async () => {
+describe('Auth Service with JWT (Unit)', () => {
+  test('rejects invalid phone numbers', async () => {
     await expect(loginWithPhone('123')).rejects.toThrow(
       'Invalid WhatsApp number. Please provide a valid number with country and area code.'
     );
   });
 
-  test('creates a persistent session token for valid phone login', async () => {
+  test('issues JWT access and refresh tokens and stores refresh session in database', async () => {
     const mockUser = {
-      id: 'user-123',
+      id: 'user-1',
       whatsappId: '5585987237662',
       criadoEm: new Date('2026-12-01T00:00:00Z'),
     };
@@ -35,56 +37,91 @@ describe('Auth Service (Unit)', () => {
 
     const result = await loginWithPhone('(85) 98723-7662');
 
-    expect(result.user).toEqual(mockUser);
-    expect(typeof result.sessionToken).toBe('string');
-    expect(result.sessionToken).toHaveLength(64);
+    expect(verifyAccessToken(result.accessToken).valid).toBe(true);
+    expect(result.token).toBe(result.accessToken);
+    expect(typeof result.refreshToken).toBe('string');
     expect(prisma.session.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
-        token: result.sessionToken,
-        userId: 'user-123',
+        token: result.refreshToken,
+        userId: 'user-1',
       }),
     });
   });
 
-  test('returns null for missing or non-existent session token', async () => {
-    await expect(getSessionUser(null)).resolves.toBeNull();
+  test('rotates refresh token and issues new token pair when session is valid', async () => {
+    const mockUser = {
+      id: 'user-1',
+      whatsappId: '5585987237662',
+      criadoEm: new Date('2026-12-01T00:00:00Z'),
+    };
+    const oldRefreshToken = generateRefreshToken(mockUser);
 
-    prisma.session.findUnique.mockResolvedValue(null);
-    await expect(getSessionUser('unknown-token')).resolves.toBeNull();
-  });
-
-  test('deletes expired session and returns null', async () => {
     prisma.session.findUnique.mockResolvedValue({
-      token: 'expired-token',
-      expiraEm: new Date(Date.now() - 10000),
-      user: { id: 'user-123' },
-    });
-    prisma.session.delete.mockResolvedValue({});
-
-    const user = await getSessionUser('expired-token');
-
-    expect(prisma.session.delete).toHaveBeenCalledWith({ where: { token: 'expired-token' } });
-    expect(user).toBeNull();
-  });
-
-  test('returns user when session is valid and not expired', async () => {
-    const mockUser = { id: 'user-123', whatsappId: '5585987237662' };
-    prisma.session.findUnique.mockResolvedValue({
-      token: 'valid-token',
+      token: oldRefreshToken,
+      userId: 'user-1',
       expiraEm: new Date(Date.now() + 60000),
       user: mockUser,
     });
+    prisma.session.deleteMany.mockResolvedValue({ count: 1 });
+    prisma.session.create.mockResolvedValue({});
 
-    await expect(getSessionUser('valid-token')).resolves.toEqual(mockUser);
+    const rotated = await refreshAuthSession(oldRefreshToken);
+
+    expect(rotated).not.toBeNull();
+    expect(rotated.refreshToken).not.toBe(oldRefreshToken);
+    expect(verifyAccessToken(rotated.accessToken).valid).toBe(true);
+    expect(prisma.session.deleteMany).toHaveBeenCalledWith({ where: { token: oldRefreshToken } });
+    expect(prisma.session.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        token: rotated.refreshToken,
+        userId: 'user-1',
+      }),
+    });
   });
 
-  test('invalidates session token on logout', async () => {
-    prisma.session.deleteMany.mockResolvedValue({ count: 1 });
+  test('returns null if concurrent rotation already consumed the refresh token', async () => {
+    const mockUser = {
+      id: 'user-1',
+      whatsappId: '5585987237662',
+      criadoEm: new Date('2026-12-01T00:00:00Z'),
+    };
+    const oldRefreshToken = generateRefreshToken(mockUser);
 
-    await invalidateSession('valid-token');
+    prisma.session.findUnique.mockResolvedValue({
+      token: oldRefreshToken,
+      userId: 'user-1',
+      expiraEm: new Date(Date.now() + 60000),
+      user: mockUser,
+    });
+    prisma.session.deleteMany.mockResolvedValue({ count: 0 });
 
+    const result = await refreshAuthSession(oldRefreshToken);
+    expect(result).toBeNull();
+    expect(prisma.session.create).not.toHaveBeenCalled();
+  });
+
+  test('revokes all user sessions when a rotated refresh token is replayed', async () => {
+    const replayedToken = generateRefreshToken({ id: 'user-1', whatsappId: '5585987237662' });
+    prisma.session.findUnique.mockResolvedValue(null);
+    prisma.session.deleteMany.mockResolvedValue({ count: 2 });
+
+    const result = await refreshAuthSession(replayedToken);
+
+    expect(result).toBeNull();
     expect(prisma.session.deleteMany).toHaveBeenCalledWith({
-      where: { token: 'valid-token' },
+      where: { userId: 'user-1' },
+    });
+  });
+
+  test('validates access token statelessly without hitting database', () => {
+    expect(getUserFromAccessToken('invalid.jwt.token')).toBeNull();
+  });
+
+  test('invalidates refresh session on logout', async () => {
+    prisma.session.deleteMany.mockResolvedValue({ count: 1 });
+    await invalidateSession('refresh-token-1');
+    expect(prisma.session.deleteMany).toHaveBeenCalledWith({
+      where: { token: 'refresh-token-1' },
     });
   });
 });

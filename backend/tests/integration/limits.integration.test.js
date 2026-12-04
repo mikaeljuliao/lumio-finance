@@ -1,4 +1,5 @@
 const request = require('supertest');
+const { generateAccessToken } = require('../../src/services/jwt.service');
 
 const mockLimitsStore = new Map();
 const mockSessionsStore = new Map([
@@ -42,6 +43,7 @@ jest.mock('../../src/config/prisma', () => ({
 }));
 
 const app = require('../../src/app');
+const user1Token = generateAccessToken({ id: 'user-1', whatsappId: '5585987237662' });
 
 describe('Limits API (Integration)', () => {
   beforeEach(() => {
@@ -57,7 +59,7 @@ describe('Limits API (Integration)', () => {
   test('POST, GET, and DELETE /api/limites persist and return user limits', async () => {
     const createRes = await request(app)
       .post('/api/limites')
-      .set('Authorization', 'Bearer valid-user-1-token')
+      .set('Authorization', `Bearer ${user1Token}`)
       .send({ categoria: 'Alimentação', valor: 800 });
 
     expect(createRes.status).toBe(200);
@@ -71,19 +73,19 @@ describe('Limits API (Integration)', () => {
 
     const listRes = await request(app)
       .get('/api/limites')
-      .set('Authorization', 'Bearer valid-user-1-token');
+      .set('Authorization', `Bearer ${user1Token}`);
     expect(listRes.status).toBe(200);
     expect(listRes.body).toEqual({ alimentação: 800 });
 
     const deleteRes = await request(app)
       .delete(`/api/limites/${encodeURIComponent('alimentação')}`)
-      .set('Authorization', 'Bearer valid-user-1-token');
+      .set('Authorization', `Bearer ${user1Token}`);
     expect(deleteRes.status).toBe(200);
     expect(deleteRes.body).toEqual({ success: true });
 
     const listAfterRes = await request(app)
       .get('/api/limites')
-      .set('Authorization', 'Bearer valid-user-1-token');
+      .set('Authorization', `Bearer ${user1Token}`);
     expect(listAfterRes.body).toEqual({});
   });
 });
